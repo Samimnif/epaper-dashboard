@@ -1,95 +1,130 @@
-# What changed
+# E-Paper Home Dashboard
 
-## The bug you asked about
-`display-data.json` was being read and written like this in the old code:
+A Raspberry Pi–powered 7-colour e-ink display for home that shows the daily
+info that actually matters:
 
-```python
-with open('./display-data.json', 'r') as file:
-    data = json.load(file)
-with open('./display-data.json', 'w') as file:
-    ...
-    json.dump(data, file, indent=4)
+* 🗑️ **Garbage collection day**: which bins go out this week (garbage, green,
+  blue, black, yard trimmings)
+* 🚌 **OC Transpo live bus arrivals**: next departures for your routes, with a
+  small "how soon" gauge per route
+* 🖼️ **Photo frame**: a rotating gallery photo fills the screen, with a big
+  clock and a frosted-glass info panel drawn on top
+* 🌐 **Web dashboard** on your LAN for uploading and deleting photos and checking
+  bus/garbage status from your phone
+
+> [!NOTE]
+> Still a work in progress. Weather might come one day (maybe? I don't need it lol).
+
+![Dashboard Layout](/img_doc/IMG_5402.jpeg)
+![Raspberry PI Zero Connection](/img_doc/IMG_5403.jpeg)
+
+## Hardware
+* [Raspberry Pi Zero 2 W](https://www.raspberrypi.com/products/raspberry-pi-zero-2-w/)
+* [7.3inch ACeP 7-Color E-Paper E-Ink Display Module, 800×480 Pixels (HAT F)](https://www.waveshare.com/7.3inch-e-Paper-HAT-F.htm)
+
+## How it works
+
+Everything runs as **one Python process** (`main.py`):
+
+```
+main.py (Flask, port 4000)
+ ├─ bus-updater thread      → every 30s  → octranspo_gtfs.update_json()  ┐
+ ├─ garbage-updater thread  → daily      → garbage_collection.get_garbage()├─► display-data.json
+ ├─ display-loop thread     → every 15m  → display_show.combined_disp()  ◄┘   (via data_store.py)
+ └─ web UI                  → /  /upload  /delete  /gallery/<file>
 ```
 
-Two problems:
+* **Data refresh and panel refresh are decoupled.** Fetching bus and garbage
+  data is cheap, so it runs often and keeps the web dashboard fresh. Redrawing
+  the e-paper is slow and wears the panel, so it only repaints every 15
+  minutes (about 96 redraws a day).
+* **The photo advances every 4 redraws** (roughly hourly), cycling through
+  `gallery/` in filename order.
+* **Only one process touches the SPI bus**, so the hardware can't be driven by
+  two things at once.
+* **`data_store.py`** is the only way anything reads or writes
+  `display-data.json`. Writes go to a temp file followed by an atomic
+  `os.replace()`, a cross-process `filelock` guards each read-modify-write, and
+  a missing or corrupt file is rebuilt with defaults instead of crashing.
 
-1. `open(..., 'w')` truncates the file to zero bytes **before** `json.dump`
-   writes anything. Kill the process (crash, pm2 restart, power blip) between
-   those two lines and you're left with an empty file.
-2. `garbage_collection.py`, `octranspo_gtfs.py`, and the Flask app were all
-   separate processes doing this read-modify-write on the *same* file with no
-   coordination, so two of them running close together could clobber each
-   other or read a half-written file.
+### Files
+| File | Purpose |
+|---|---|
+| `main.py` | Flask web UI, background updaters, and the e-paper display loop |
+| `display_show.py` | Renders the combined view: full-bleed photo, clock, and frosted info panel |
+| `formatting.py` | Formatting shared by the web UI and the e-paper, so both show the same thing |
+| `octranspo_gtfs.py` | OC Transpo GTFS-realtime client (`ROUTE_STOPS` maps each route to its stop) |
+| `garbage_collection.py` | Pulls the City of Ottawa collection calendar (ReCollect `.ics`) |
+| `data_store.py` | Atomic, locked JSON storage |
+| `epd7in3f.py`, `epdconfig.py` | Waveshare drivers for the 7.3" HAT (F) |
+| `bus_icons/` | Route badges (`<route>.bmp`) shown on the display |
+| `gallery/` | Photos for the display (uploads are converted to 800×480 BMP) |
+| `access_page.py` | Legacy standalone upload page, now merged into `main.py` and no longer needed |
 
-**Fix:** `data_store.py` is a new shared module. All reads/writes go through
-`read_data()` / `update_data(mutate_fn)`, which:
-- write to a temp file and atomically `os.replace()` it into place (so a
-  reader always sees a fully-old or fully-new file, never a partial one),
-- take a cross-process file lock (`filelock`) around the whole
-  read-modify-write cycle, so concurrent updaters can't race each other,
-- auto-recover with sane defaults if the file is ever missing or corrupt
-  instead of crashing.
+## Setup
 
-## Other bugs fixed along the way
-- **`threading.Timer(30, update_json).start()` only fires once.** `Timer` is
-  a one-shot alarm, not a recurring scheduler — your bus data was likely not
-  actually refreshing every 30 seconds. `main.py` now uses a proper repeating
-  background thread.
-- **`display_show.py` swapped bus routes 70 and 73** when copying data in
-  (`self.bus["70"] = data["73"]` and vice versa). Fixed so each route maps to
-  itself.
-- **`garbage_collection.py` and `octranspo_gtfs.py` ran their update logic at
-  import time**, at module scope. Importing them (as `main.py` used to do
-  with `from octranspo_gtfs import *`) triggered a network call as a side
-  effect of importing. They now expose `get_garbage()` / `update_json()` as
-  plain functions and only run automatically when executed directly
-  (`python octranspo_gtfs.py`).
+1. Set up your Raspberry Pi Zero with **Raspberry Pi OS Lite** and enable SPI
+   (`sudo raspi-config` → Interface Options → SPI).
+2. Install the system dependencies from the Waveshare
+   [docs](https://www.waveshare.com/wiki/7.3inch_e-Paper_HAT_(F)_Manual#Working_With_Raspberry_Pi)
+   for the 7.3 inch e-Paper HAT (F):
+   ```bash
+   sudo apt-get update
+   sudo apt-get install python3-pip python3-pil python3-numpy python3-gpiozero
+   sudo pip3 install RPi.GPIO spidev
+   ```
+   The drivers this project needs (`epd7in3f.py`, `epdconfig.py`) are already
+   in the repo, so you don't need to clone Waveshare's repo unless you want
+   their test scripts.
+3. Clone this repo and install the Python dependencies:
+   ```bash
+   git clone <this repo> epaper-dashboard && cd epaper-dashboard
+   pip3 install -r requirements.txt
+   ```
+4. **OC Transpo API key:** get one from the OC Transpo developer portal.
+5. **Garbage schedule:** look up your address on the City of Ottawa collection
+   calendar (powered by ReCollect) and copy your place ID.
+6. Create a `.env` file in the project root (it's git-ignored):
+   ```bash
+   API_KEY="xxxxxxxxxxxxxxxxxxxxxxxxx"   # OC Transpo GTFS-RT subscription key
+   CLIENT_ID="xxxxxxxx-xxxx-xxxx-xxxx"   # ReCollect place ID for your address
+   FLASK_SECRET_KEY="something-random"   # optional
+   ```
+7. Download the latest **OC Transpo static GTFS** export and unzip it into
+   `GTFSExport/` (at least `trips.txt` and `stops.txt` are needed). This is
+   git-ignored too. Refresh it when OC Transpo changes service.
+8. Make sure `Font.ttc` is in the project root.
 
-## Architecture change: one process instead of two
-Previously pm2 ran two separate apps: `main.py` (display loop) and
-`access_page.py` (Flask upload UI), with `garbage_collection.py` and
-`octranspo_gtfs.py` run some other way. That's several independent things
-touching the same JSON file and the same e-paper hardware with no
-coordination.
-
-Now there's **one** `main.py`: a single Flask app that serves the dashboard
-(gallery + live bus times + garbage status) *and* runs the bus updater,
-garbage updater, and e-paper display loop as background threads in the same
-process. Benefits:
-- Only one thing ever talks to the e-paper's SPI bus — no possibility of two
-  processes fighting over hardware.
-- pm2 only needs to manage one process.
-- `display-data.json` is still the persistence layer (so state survives a
-  restart), but it's no longer the *only* thing coordinating the pieces —
-  the lock in `data_store.py` handles that.
-
-`access_page.py` is no longer needed — its routes and logic are folded into
-`main.py`. You can remove it from pm2.
-
-## Migrating your pm2 setup
+## Running
 
 ```bash
-pm2 delete main        # or whatever your two old process names are
-pm2 delete access_page
-
-pm2 start main.py --name epaper-dashboard --interpreter python3
-pm2 save
+python3 main.py
 ```
 
-Set `FLASK_SECRET_KEY` in your `.env` if you want something other than the
-default dev key (not critical for a LAN-only dashboard, but easy to do).
+Then open `http://<pi-ip>:4000` to see the dashboard and manage photos.
 
-## Files
-- `data_store.py` — shared atomic/locked JSON access (new)
-- `main.py` — combined Flask app + schedulers + display loop (replaces the
-  old `main.py` + `access_page.py`)
-- `garbage_collection.py`, `octranspo_gtfs.py` — same logic, refactored to
-  use `data_store` and to not run on import
-- `display_show.py` — same rendering logic, reads via `data_store`, with the
-  70/73 swap fixed
-- `epd7in3f.py`, `epdconfig.py` — unchanged, copy these back in from your
-  project (not modified here)
-- `requirements.txt` — Python dependencies
+To keep it running across reboots with **pm2**:
 
-Copy your existing `Font.ttc`, `bus_icons/`, `gallery/`, `GTFSExport/`,
-`.env`, `epd7in3f.py`, and `epdconfig.py` into this folder before running.
+```bash
+pm2 start main.py --name epaper-dashboard --interpreter python3
+pm2 save
+pm2 startup
+```
+
+> [!TIP]
+> Upgrading from the old two-process setup? Run `pm2 delete` on the old
+> `main` and `access_page` processes first. Everything now lives in `main.py`.
+
+## Customizing
+
+| What | Where |
+|---|---|
+| Bus routes and stops | `ROUTE_STOPS` in `octranspo_gtfs.py`, `BUS_ROUTES` in `main.py`, `self.bus` in `display_show.py`, plus a `bus_icons/<route>.bmp` |
+| Panel repaint interval | `COMBINED_REFRESH_INTERVAL` in `main.py` (shorter = snappier but more wear) |
+| How often the photo changes | `PHOTOS_PER_ROTATION` in `main.py` |
+| Bus/garbage fetch cadence | `BUS_UPDATE_INTERVAL`, `GARBAGE_UPDATE_INTERVAL` in `main.py` |
+| Clock and info panel position | `TIME_CORNER`, `INFO_CORNER` in `display_show.py` |
+| Frosted panel look | `PANEL_*` constants in `display_show.py` (size, blur, tint, opacity) |
+
+The data modules can also be run on their own to test them, for example
+`python3 octranspo_gtfs.py` or `python3 garbage_collection.py`.
