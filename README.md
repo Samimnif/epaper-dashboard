@@ -119,7 +119,7 @@ pm2 startup
 
 | What | Where |
 |---|---|
-| Bus routes and stops | `ROUTE_STOPS` in `octranspo_gtfs.py`, `BUS_ROUTES` in `main.py`, `self.bus` in `display_show.py`, plus a `bus_icons/<route>.bmp` |
+| Bus routes and stops | `ROUTE_STOPS` in `octranspo_gtfs.py` (the single source of truth; its order is the display order), plus a `bus_icons/<route>.bmp` |
 | Panel repaint interval | `COMBINED_REFRESH_INTERVAL` in `main.py` (shorter = snappier but more wear) |
 | How often the photo changes | `PHOTOS_PER_ROTATION` in `main.py` |
 | Bus/garbage fetch cadence | `BUS_UPDATE_INTERVAL`, `GARBAGE_UPDATE_INTERVAL` in `main.py` |

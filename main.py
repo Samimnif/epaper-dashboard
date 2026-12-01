@@ -43,7 +43,7 @@ from PIL import Image
 from data_store import read_data, last_updated
 from formatting import format_collection_date, active_bins, format_bus_times
 from garbage_collection import get_garbage
-from octranspo_gtfs import update_json
+from octranspo_gtfs import update_json, ROUTE_STOPS
 from display_show import edisplay
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -62,8 +62,6 @@ GARBAGE_UPDATE_INTERVAL = 86400   # seconds (once a day)
 COMBINED_REFRESH_INTERVAL = 900    # 15 minutes - how often the panel repaints
 PHOTOS_PER_ROTATION = 4            # advance to the next photo every N redraws (~hourly at 15 min)
 LOOP_POLL_INTERVAL = 30            # how often we just *check* if it's time to redraw
-
-BUS_ROUTES = ["99", "70", "74", "73", "110", "198", "299", "283"]
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-me")
@@ -342,7 +340,7 @@ def index():
         files=list_gallery_files(),
         collection_date=format_collection_date(data.get("date")),
         bins_this_week=active_bins(data),
-        bus_rows={route: format_bus_times(data.get(route, [])) for route in BUS_ROUTES},
+        bus_rows={route: format_bus_times(data.get(route, [])) for route in ROUTE_STOPS},
         data_updated=updated.strftime("%Y-%m-%d %H:%M:%S") if updated else None,
     )
 

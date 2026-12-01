@@ -9,6 +9,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import epd7in3f
 from data_store import read_data
 from formatting import format_collection_date, format_bus_times
+from octranspo_gtfs import ROUTE_STOPS
 
 
 class edisplay:
@@ -36,7 +37,7 @@ class edisplay:
         self.blue = False
         self.black = False
         self.garbageD = ""
-        self.bus = {"99": [], "73": [], "74": [], "70": [], "110": [], "198": [], "299": [], "283": []}
+        self.bus = {route: [] for route in ROUTE_STOPS}
 
         self.bus_icons = {}  # cache
         self.icon_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bus_icons")
