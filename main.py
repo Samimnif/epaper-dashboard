@@ -15,9 +15,9 @@ Display behaviour:
 
 Refresh cadence reasoning:
   - Data keeps refreshing in the background every 30s (bus) / daily
-    (garbage) regardless - that's cheap (an HTTP call + JSON write) and
-    keeps the web dashboard fresh, since it reads the JSON file directly
-    on every page load.
+    (garbage) regardless - that's cheap (one HTTP call each) and
+    keeps the web dashboard fresh, since it reads the data store on
+    every page load. Bus times stay in memory to spare the SD card.
   - The physical e-paper redraw is the expensive, wear-inducing part, so
     it's throttled independently. At the default 15-minute interval this
     is ~96 redraws/day - fewer than the old split schedule (~134/day) even
@@ -53,7 +53,7 @@ os.makedirs(GALLERY_DIR, exist_ok=True)
 TARGET_SIZE = (800, 480)
 ALLOWED_EXT = {"png", "jpg", "jpeg", "webp", "bmp", "gif", "tiff"}
 
-# Background data fetch cadence (cheap: just an HTTP call + JSON write)
+# Background data fetch cadence (cheap: just an HTTP call)
 BUS_UPDATE_INTERVAL = 30          # seconds
 GARBAGE_UPDATE_INTERVAL = 86400   # seconds (once a day)
 
@@ -62,6 +62,7 @@ GARBAGE_UPDATE_INTERVAL = 86400   # seconds (once a day)
 COMBINED_REFRESH_INTERVAL = 900    # 15 minutes - how often the panel repaints
 PHOTOS_PER_ROTATION = 4            # advance to the next photo every N redraws (~hourly at 15 min)
 LOOP_POLL_INTERVAL = 30            # how often we just *check* if it's time to redraw
+FIRST_BUS_FETCH_TIMEOUT = 30       # max seconds the first redraw waits for bus times
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-me")
@@ -71,6 +72,7 @@ _gallery_index = 0
 _redraw_count = 0
 _gallery_index_lock = threading.Lock()
 stop_event = threading.Event()
+_first_bus_fetch_done = threading.Event()
 
 
 # ---------------------------------------------------------------------------
@@ -92,6 +94,13 @@ def _repeat(interval, func, name):
     return t
 
 
+def _update_buses():
+    try:
+        update_json()
+    finally:
+        _first_bus_fetch_done.set()
+
+
 def _display_loop():
     """Redraws the combined photo+info view on a slow, fixed cadence.
 
@@ -101,6 +110,10 @@ def _display_loop():
     """
     global _gallery_index, _redraw_count
     last_refresh = 0.0
+
+    # Bus times aren't saved to disk, so without this the first redraw could
+    # show "No buses soon" for a full refresh interval after every restart.
+    _first_bus_fetch_done.wait(FIRST_BUS_FETCH_TIMEOUT)
 
     while not stop_event.is_set():
         now_ts = time.time()
@@ -133,7 +146,7 @@ def _display_loop():
 
 
 def start_background_workers():
-    _repeat(BUS_UPDATE_INTERVAL, update_json, "bus-updater")
+    _repeat(BUS_UPDATE_INTERVAL, _update_buses, "bus-updater")
     _repeat(GARBAGE_UPDATE_INTERVAL, get_garbage, "garbage-updater")
     threading.Thread(target=_display_loop, name="display-loop", daemon=True).start()
 

@@ -19,12 +19,17 @@ This fixes the two bugs that were causing the empty/corrupt JSON:
    -> Fixed with a cross-process file lock (the `filelock` package) around
       every read-modify-write cycle, plus a plain thread lock for callers
       within the same process.
+
+Bus times change every 30 seconds and are useless after a restart, so they
+are kept in memory only (see set_live_data) to avoid wearing out the SD card.
+read_data() merges them on top of what is on disk.
 """
 
 import json
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime
 
 from filelock import FileLock
@@ -35,8 +40,10 @@ LOCK_PATH = DATA_PATH + ".lock"
 _thread_lock = threading.Lock()
 _file_lock = FileLock(LOCK_PATH, timeout=10)
 
+_live_data = {}       # in-memory values, never written to disk
+_live_updated = None  # unix time of the last set_live_data() call
+
 DEFAULT_DATA = {
-    "99": [], "70": [], "74": [], "110": [], "73": [], "198": [], "299": [], "283": [],
     "date": "", "garbage": False, "yard": False, "green": False, "blue": False, "black": False,
 }
 
@@ -71,17 +78,30 @@ def _load_locked():
 
 
 def read_data():
-    """Read the whole data file. Creates/repairs it with defaults if missing or corrupt."""
+    """Read the data file plus any in-memory live data.
+    Creates/repairs the file with defaults if missing or corrupt."""
     with _thread_lock, _file_lock:
-        return _load_locked()
+        data = _load_locked()
+        data.update(_live_data)
+        return data
+
+
+def set_live_data(values):
+    """Merge fast-changing values into memory only. Visible to this process alone."""
+    global _live_updated
+    with _thread_lock:
+        _live_data.update(values)
+        _live_updated = time.time()
 
 
 def last_updated():
-    """Return the datetime the data file was last written, or None if it doesn't exist yet."""
+    """Return the datetime the data (file or live) last changed, or None if there is none yet."""
     try:
-        return datetime.fromtimestamp(os.path.getmtime(DATA_PATH))
+        file_updated = os.path.getmtime(DATA_PATH)
     except OSError:
-        return None
+        file_updated = None
+    times = [t for t in (file_updated, _live_updated) if t is not None]
+    return datetime.fromtimestamp(max(times)) if times else None
 
 
 def update_data(mutate_fn):

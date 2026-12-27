@@ -5,15 +5,14 @@ import csv
 from dotenv import load_dotenv
 from google.transit import gtfs_realtime_pb2
 
-from data_store import update_data
+from data_store import read_data, set_live_data
 
 load_dotenv()
 
 API_KEY = os.getenv('API_KEY')
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-_trips_dict = {}
-_stops_dict = {}
+_stop_codes = {}  # stop_id -> stop_code
 
 # route -> stop_code, kept in one place so it's easy to add/remove routes
 ROUTE_STOPS = {
@@ -29,24 +28,10 @@ ROUTE_STOPS = {
 
 
 def _load_static_gtfs():
-    global _trips_dict, _stops_dict
-    trips_path = os.path.join(_BASE_DIR, "GTFSExport", "trips.txt")
     stops_path = os.path.join(_BASE_DIR, "GTFSExport", "stops.txt")
-
-    with open(trips_path, mode='r', newline='', encoding='utf-8') as file:
-        for row in csv.DictReader(file):
-            _trips_dict[row['trip_id']] = {
-                'route_id': row.get('route_id'),
-                'trip_headsign': row.get('trip_headsign'),
-                'direction_id': row.get('direction_id'),
-            }
-
     with open(stops_path, mode='r', newline='', encoding='utf-8') as file:
         for row in csv.DictReader(file):
-            _stops_dict[row['stop_id']] = {
-                'stop_name': row.get('stop_name'),
-                'stop_code': row.get('stop_code'),
-            }
+            _stop_codes[row['stop_id']] = row.get('stop_code')
 
 
 _load_static_gtfs()
@@ -67,51 +52,51 @@ def get_trips():
         return None
 
 
-def get_bus_atStop(bus_id, stop_code):
-    data = get_trips()
-    if data is None:
-        return []
-
+def get_bus_times(data):
+    """Parse one TripUpdates feed into {route: sorted arrival timestamps} for ROUTE_STOPS."""
     feed = gtfs_realtime_pb2.FeedMessage()
     feed.ParseFromString(data)
 
-    all_times = []
+    times = {route: [] for route in ROUTE_STOPS}
     for entity in feed.entity:
         if not entity.HasField("trip_update"):
             continue
 
         trip_update = entity.trip_update
-        if trip_update.trip.route_id != bus_id:
+        route = trip_update.trip.route_id
+        if route not in ROUTE_STOPS:
             continue
 
         for stu in trip_update.stop_time_update:
-            stop_info = _stops_dict.get(stu.stop_id)
-            if not stop_info or stop_info['stop_code'] != stop_code:
+            if _stop_codes.get(stu.stop_id) != ROUTE_STOPS[route]:
                 continue
 
             if stu.HasField("arrival"):
-                timestamp = stu.arrival.time
+                times[route].append(stu.arrival.time)
             elif stu.HasField("departure"):
-                timestamp = stu.departure.time
-            else:
-                continue
+                times[route].append(stu.departure.time)
 
-            all_times.append(timestamp)
-
-    all_times.sort()
-    return all_times
+    for route_times in times.values():
+        route_times.sort()
+    return times
 
 
 def update_json():
-    """Fetch live times for every configured route/stop and merge into display-data.json."""
-    results = {route: get_bus_atStop(route, stop_code) for route, stop_code in ROUTE_STOPS.items()}
+    """Fetch the live feed once and publish times for every configured route.
 
-    def mutate(data):
-        data.update(results)
+    If the download or parse fails, the last good times are left alone (ones
+    that have already passed are filtered out when they are displayed).
+    """
+    data = get_trips()
+    if data is None:
+        return
 
-    update_data(mutate)
-    print("octranspo_gtfs: display-data.json updated")
+    set_live_data(get_bus_times(data))
+    print("octranspo_gtfs: bus times updated")
 
 
 if __name__ == "__main__":
     update_json()
+    data = read_data()
+    for route in ROUTE_STOPS:
+        print(route, data.get(route, []))

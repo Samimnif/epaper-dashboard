@@ -28,9 +28,9 @@ Everything runs as **one Python process** (`main.py`):
 
 ```
 main.py (Flask, port 4000)
- ├─ bus-updater thread      → every 30s  → octranspo_gtfs.update_json()  ┐
- ├─ garbage-updater thread  → daily      → garbage_collection.get_garbage()├─► display-data.json
- ├─ display-loop thread     → every 15m  → display_show.combined_disp()  ◄┘   (via data_store.py)
+ ├─ bus-updater thread      → every 30s  → octranspo_gtfs.update_json()     ─► memory            ┐
+ ├─ garbage-updater thread  → daily      → garbage_collection.get_garbage() ─► display-data.json ├─► data_store.py
+ ├─ display-loop thread     → every 15m  → display_show.combined_disp()     ◄─ data_store.py     ┘
  └─ web UI                  → /  /upload  /delete  /gallery/<file>
 ```
 
@@ -42,6 +42,11 @@ main.py (Flask, port 4000)
   `gallery/` in filename order.
 * **Only one process touches the SPI bus**, so the hardware can't be driven by
   two things at once.
+* **The panel sleeps between redraws**, as Waveshare recommends, and is
+  re-initialised for each one.
+* **Bus times stay in memory** so the SD card isn't written every 30 seconds.
+  The feed is downloaded once per update, and a failed download keeps the last
+  good times.
 * **`data_store.py`** is the only way anything reads or writes
   `display-data.json`. Writes go to a temp file followed by an atomic
   `os.replace()`, a cross-process `filelock` guards each read-modify-write, and
@@ -55,7 +60,7 @@ main.py (Flask, port 4000)
 | `formatting.py` | Formatting shared by the web UI and the e-paper, so both show the same thing |
 | `octranspo_gtfs.py` | OC Transpo GTFS-realtime client (`ROUTE_STOPS` maps each route to its stop) |
 | `garbage_collection.py` | Pulls the City of Ottawa collection calendar (ReCollect `.ics`) |
-| `data_store.py` | Atomic, locked JSON storage |
+| `data_store.py` | Atomic, locked JSON storage, plus in-memory bus times |
 | `epd7in3f.py`, `epdconfig.py` | Waveshare drivers for the 7.3" HAT (F) |
 | `bus_icons/` | Route badges (`<route>.bmp`) shown on the display |
 | `gallery/` | Photos for the display (uploads are converted to 800×480 BMP) |
@@ -91,7 +96,7 @@ main.py (Flask, port 4000)
    FLASK_SECRET_KEY="something-random"   # optional
    ```
 7. Download the latest **OC Transpo static GTFS** export and unzip it into
-   `GTFSExport/` (at least `trips.txt` and `stops.txt` are needed). This is
+   `GTFSExport/` (only `stops.txt` is needed). This is
    git-ignored too. Refresh it when OC Transpo changes service.
 8. Make sure `Font.ttc` is in the project root.
 

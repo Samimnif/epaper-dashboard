@@ -1,5 +1,6 @@
 flask
 pillow
+numpy
 python-dotenv
 filelock
 gtfs-realtime-bindings
