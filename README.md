@@ -62,6 +62,7 @@ main.py (Flask, port 4000)
 | `garbage_collection.py` | Pulls the City of Ottawa collection calendar (ReCollect `.ics`) |
 | `data_store.py` | Atomic, locked JSON storage, plus in-memory bus times |
 | `epd7in3f.py`, `epdconfig.py` | Waveshare drivers for the 7.3" HAT (F) |
+| `update.sh` | Pulls new commits and restarts the app (run from cron) |
 | `bus_icons/` | Route badges (`<route>.bmp`) shown on the display |
 | `gallery/` | Photos for the display (uploads are converted to 800×480 BMP) |
 | `access_page.py` | Legacy standalone upload page, now merged into `main.py` and no longer needed |
@@ -95,9 +96,9 @@ main.py (Flask, port 4000)
    CLIENT_ID="xxxxxxxx-xxxx-xxxx-xxxx"   # ReCollect place ID for your address
    FLASK_SECRET_KEY="something-random"   # optional
    ```
-7. Download the latest **OC Transpo static GTFS** export and unzip it into
-   `GTFSExport/` (only `stops.txt` is needed). This is
-   git-ignored too. Refresh it when OC Transpo changes service.
+7. **OC Transpo static GTFS:** nothing to do. The app downloads `stops.txt`
+   into `GTFSExport/` (git-ignored) at startup and checks for a new version
+   once a day.
 8. Make sure `Font.ttc` is in the project root.
 
 ## Running
@@ -116,6 +117,20 @@ pm2 save
 pm2 startup
 ```
 
+### Automatic updates from git
+
+`update.sh` pulls new commits for whichever branch is checked out, installs
+changed Python dependencies, and restarts the pm2 app. It does nothing when
+there is nothing new, and it won't overwrite local edits. To run it every night
+at 4:17, run this once from the project folder:
+
+```bash
+(crontab -l 2>/dev/null; echo "17 4 * * * PATH=\"$PATH\" \"$PWD/update.sh\" >> \"$PWD/update.log\" 2>&1") | crontab -
+```
+
+Results are in `update.log`. If the app runs in a virtualenv, put
+`PYTHON=/path/to/venv/bin/python` before the script's path.
+
 > [!TIP]
 > Upgrading from the old two-process setup? Run `pm2 delete` on the old
 > `main` and `access_page` processes first. Everything now lives in `main.py`.
@@ -127,7 +142,7 @@ pm2 startup
 | Bus routes and stops | `ROUTE_STOPS` in `octranspo_gtfs.py` (the single source of truth; its order is the display order), plus a `bus_icons/<route>.bmp` |
 | Panel repaint interval | `COMBINED_REFRESH_INTERVAL` in `main.py` (shorter = snappier but more wear) |
 | How often the photo changes | `PHOTOS_PER_ROTATION` in `main.py` |
-| Bus/garbage fetch cadence | `BUS_UPDATE_INTERVAL`, `GARBAGE_UPDATE_INTERVAL` in `main.py` |
+| Bus/garbage/stop data fetch cadence | `BUS_UPDATE_INTERVAL`, `GARBAGE_UPDATE_INTERVAL`, `GTFS_UPDATE_INTERVAL` in `main.py` |
 | Clock and info panel position | `TIME_CORNER`, `INFO_CORNER` in `display_show.py` |
 | Frosted panel look | `PANEL_*` constants in `display_show.py` (size, blur, tint, opacity) |
 

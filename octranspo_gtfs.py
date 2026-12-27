@@ -1,6 +1,10 @@
-import urllib.request
-import os
 import csv
+import io
+import os
+import shutil
+import tempfile
+import urllib.request
+import zipfile
 
 from dotenv import load_dotenv
 from google.transit import gtfs_realtime_pb2
@@ -12,6 +16,8 @@ load_dotenv()
 API_KEY = os.getenv('API_KEY')
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STOPS_PATH = os.path.join(_BASE_DIR, "GTFSExport", "stops.txt")
+STATIC_GTFS_URL = "https://oct-gtfs-emasagcnfmcgeham.z01.azurefd.net/public-access/GTFSExport.zip"
 _stop_codes = {}  # stop_id -> stop_code
 
 # route -> stop_code, kept in one place so it's easy to add/remove routes
@@ -27,11 +33,58 @@ ROUTE_STOPS = {
 }
 
 
+def _parse_stops(text):
+    """stops.txt contents -> {stop_id: stop_code}."""
+    return {row['stop_id']: row.get('stop_code') for row in csv.DictReader(io.StringIO(text))}
+
+
 def _load_static_gtfs():
-    stops_path = os.path.join(_BASE_DIR, "GTFSExport", "stops.txt")
-    with open(stops_path, mode='r', newline='', encoding='utf-8') as file:
-        for row in csv.DictReader(file):
-            _stop_codes[row['stop_id']] = row.get('stop_code')
+    global _stop_codes
+    try:
+        with open(STOPS_PATH, newline='', encoding='utf-8-sig') as file:
+            _stop_codes = _parse_stops(file.read())
+    except FileNotFoundError:
+        print("octranspo_gtfs: no stops.txt yet, it will be downloaded")
+
+
+def refresh_static_gtfs():
+    """Download OC Transpo's current schedule export and switch to its stops.txt.
+
+    Takes effect immediately, no restart needed. The existing file is kept if
+    the download fails or the new one contains none of our stops.
+    """
+    global _stop_codes
+    with tempfile.TemporaryFile() as archive:
+        with urllib.request.urlopen(STATIC_GTFS_URL, timeout=60) as response:
+            shutil.copyfileobj(response, archive)
+        with zipfile.ZipFile(archive) as z:
+            raw = z.read("stops.txt")
+
+    try:
+        with open(STOPS_PATH, "rb") as file:
+            if file.read() == raw:
+                print("octranspo_gtfs: static GTFS already up to date")
+                return
+    except FileNotFoundError:
+        pass
+
+    stop_codes = _parse_stops(raw.decode('utf-8-sig'))
+    wanted = set(ROUTE_STOPS.values())
+    missing = wanted - set(stop_codes.values())
+    if missing == wanted:
+        raise ValueError("new stops.txt has none of our stops, keeping the old one")
+    if missing:
+        print(f"octranspo_gtfs: warning, stops {sorted(missing)} are no longer in the GTFS data")
+
+    os.makedirs(os.path.dirname(STOPS_PATH), exist_ok=True)
+    tmp_path = STOPS_PATH + ".tmp"
+    with open(tmp_path, "wb") as file:
+        file.write(raw)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(tmp_path, STOPS_PATH)
+    _stop_codes = stop_codes
+    print("octranspo_gtfs: static GTFS updated")
 
 
 _load_static_gtfs()
@@ -96,6 +149,8 @@ def update_json():
 
 
 if __name__ == "__main__":
+    if not _stop_codes:
+        refresh_static_gtfs()
     update_json()
     data = read_data()
     for route in ROUTE_STOPS:

@@ -43,7 +43,7 @@ from PIL import Image
 from data_store import read_data, last_updated
 from formatting import format_collection_date, active_bins, format_bus_times
 from garbage_collection import get_garbage
-from octranspo_gtfs import update_json, ROUTE_STOPS
+from octranspo_gtfs import update_json, refresh_static_gtfs, ROUTE_STOPS
 from display_show import edisplay
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -56,6 +56,7 @@ ALLOWED_EXT = {"png", "jpg", "jpeg", "webp", "bmp", "gif", "tiff"}
 # Background data fetch cadence (cheap: just an HTTP call)
 BUS_UPDATE_INTERVAL = 30          # seconds
 GARBAGE_UPDATE_INTERVAL = 86400   # seconds (once a day)
+GTFS_UPDATE_INTERVAL = 86400      # seconds (once a day)
 
 # Physical e-paper redraw cadence (expensive: a real panel refresh).
 # Decoupled from the data fetch above on purpose - see module docstring.
@@ -148,6 +149,7 @@ def _display_loop():
 def start_background_workers():
     _repeat(BUS_UPDATE_INTERVAL, _update_buses, "bus-updater")
     _repeat(GARBAGE_UPDATE_INTERVAL, get_garbage, "garbage-updater")
+    _repeat(GTFS_UPDATE_INTERVAL, refresh_static_gtfs, "gtfs-updater")
     threading.Thread(target=_display_loop, name="display-loop", daemon=True).start()
 
 

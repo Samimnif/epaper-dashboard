@@ -1,2 +1,7 @@
 /.env
 /GTFSExport/
+/display-data.json
+/display-data.json.lock
+/update.log
+/.update.lock
+__pycache__/
