@@ -28,7 +28,10 @@ def _parse_ics(ics_text):
 
 
 def get_garbage():
-    """Fetch this week's collection schedule and merge it into display-data.json."""
+    """Fetch this week's collection schedule and merge it into display-data.json.
+
+    Raises if the download fails, so the caller can retry soon.
+    """
     client_id = os.getenv('CLIENT_ID')
     if not client_id:
         print("garbage_collection: CLIENT_ID not set in .env, skipping")
@@ -36,13 +39,9 @@ def get_garbage():
 
     url = f"https://recollect.a.ssl.fastly.net/api/places/{client_id}/services/208/events.en.ics"
 
-    try:
-        req = urllib.request.Request(url, method='GET')
-        with urllib.request.urlopen(req, timeout=15) as response:
-            ics_data = response.read().decode('utf-8')
-    except Exception as e:
-        print(f"garbage_collection: failed to fetch events: {e}")
-        return
+    req = urllib.request.Request(url, method='GET')
+    with urllib.request.urlopen(req, timeout=15) as response:
+        ics_data = response.read().decode('utf-8')
 
     events = _parse_ics(ics_data)
 

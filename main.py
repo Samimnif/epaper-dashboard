@@ -15,9 +15,9 @@ Display behaviour:
 
 Refresh cadence reasoning:
   - Data keeps refreshing in the background every 30s (bus) / daily
-    (garbage) regardless - that's cheap (an HTTP call + JSON write) and
-    keeps the web dashboard fresh, since it reads the JSON file directly
-    on every page load.
+    (garbage) regardless - that's cheap (one HTTP call each) and
+    keeps the web dashboard fresh, since it reads the data store on
+    every page load. Bus times stay in memory to spare the SD card.
   - The physical e-paper redraw is the expensive, wear-inducing part, so
     it's throttled independently. At the default 15-minute interval this
     is ~96 redraws/day - fewer than the old split schedule (~134/day) even
@@ -43,7 +43,7 @@ from PIL import Image
 from data_store import read_data, last_updated
 from formatting import format_collection_date, active_bins, format_bus_times
 from garbage_collection import get_garbage
-from octranspo_gtfs import update_json, ROUTE_STOPS
+from octranspo_gtfs import update_json, refresh_static_gtfs, ROUTE_STOPS
 from display_show import edisplay
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -53,15 +53,18 @@ os.makedirs(GALLERY_DIR, exist_ok=True)
 TARGET_SIZE = (800, 480)
 ALLOWED_EXT = {"png", "jpg", "jpeg", "webp", "bmp", "gif", "tiff"}
 
-# Background data fetch cadence (cheap: just an HTTP call + JSON write)
+# Background data fetch cadence (cheap: just an HTTP call)
 BUS_UPDATE_INTERVAL = 30          # seconds
 GARBAGE_UPDATE_INTERVAL = 86400   # seconds (once a day)
+GTFS_UPDATE_INTERVAL = 86400      # seconds (once a day)
+DAILY_RETRY_INTERVAL = 300        # seconds until a failed daily update is tried again
 
 # Physical e-paper redraw cadence (expensive: a real panel refresh).
 # Decoupled from the data fetch above on purpose - see module docstring.
 COMBINED_REFRESH_INTERVAL = 900    # 15 minutes - how often the panel repaints
 PHOTOS_PER_ROTATION = 4            # advance to the next photo every N redraws (~hourly at 15 min)
 LOOP_POLL_INTERVAL = 30            # how often we just *check* if it's time to redraw
+FIRST_BUS_FETCH_TIMEOUT = 30       # max seconds the first redraw waits for bus times
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", "change-me")
@@ -71,25 +74,39 @@ _gallery_index = 0
 _redraw_count = 0
 _gallery_index_lock = threading.Lock()
 stop_event = threading.Event()
+_first_bus_fetch_done = threading.Event()
 
 
 # ---------------------------------------------------------------------------
 # Background workers
 # ---------------------------------------------------------------------------
 
-def _repeat(interval, func, name):
-    """Run func() once immediately, then every `interval` seconds, until stop_event fires."""
+def _repeat(interval, func, name, retry_interval=None):
+    """Run func() once immediately, then every `interval` seconds, until stop_event fires.
+
+    If func() raises, the next try comes after `retry_interval` seconds instead (when given).
+    """
     def worker():
         while not stop_event.is_set():
+            delay = interval
             try:
                 func()
             except Exception as e:
                 print(f"[{name}] error: {e}")
-            stop_event.wait(interval)
+                if retry_interval is not None:
+                    delay = retry_interval
+            stop_event.wait(delay)
 
     t = threading.Thread(target=worker, name=name, daemon=True)
     t.start()
     return t
+
+
+def _update_buses():
+    try:
+        update_json()
+    finally:
+        _first_bus_fetch_done.set()
 
 
 def _display_loop():
@@ -101,6 +118,10 @@ def _display_loop():
     """
     global _gallery_index, _redraw_count
     last_refresh = 0.0
+
+    # Bus times aren't saved to disk, so without this the first redraw could
+    # show "No buses soon" for a full refresh interval after every restart.
+    _first_bus_fetch_done.wait(FIRST_BUS_FETCH_TIMEOUT)
 
     while not stop_event.is_set():
         now_ts = time.time()
@@ -133,8 +154,9 @@ def _display_loop():
 
 
 def start_background_workers():
-    _repeat(BUS_UPDATE_INTERVAL, update_json, "bus-updater")
-    _repeat(GARBAGE_UPDATE_INTERVAL, get_garbage, "garbage-updater")
+    _repeat(BUS_UPDATE_INTERVAL, _update_buses, "bus-updater")
+    _repeat(GARBAGE_UPDATE_INTERVAL, get_garbage, "garbage-updater", DAILY_RETRY_INTERVAL)
+    _repeat(GTFS_UPDATE_INTERVAL, refresh_static_gtfs, "gtfs-updater", DAILY_RETRY_INTERVAL)
     threading.Thread(target=_display_loop, name="display-loop", daemon=True).start()
 
 

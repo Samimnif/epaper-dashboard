@@ -1,7 +1,6 @@
 #!/usr/bin/python
 # -*- coding:utf-8 -*-
 import os
-import time
 from datetime import date, datetime
 
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
@@ -9,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import epd7in3f
 from data_store import read_data
 from formatting import format_collection_date, format_bus_times
-from octranspo_gtfs import ROUTE_STOPS
+from octranspo_gtfs import ROUTE_STOPS, update_json
 
 
 class edisplay:
@@ -44,14 +43,28 @@ class edisplay:
         self.icon_size = (70, 35)  # width, height (tune)
 
         self.epd = epd7in3f.EPD()
-        self.epd.init()
-        self.epd.Clear()
+        self._refresh_panel(self.epd.Clear)
         self.font18 = ImageFont.truetype('Font.ttc', 18)
         self.font24 = ImageFont.truetype('Font.ttc', 24)
         self.font40 = ImageFont.truetype('Font.ttc', 40)
         self.font80 = ImageFont.truetype('Font.ttc', 80)
 
         self.Himage = Image.new('RGB', (self.epd.width, self.epd.height), self.epd.WHITE)
+
+    def _refresh_panel(self, draw_fn):
+        """Wake the panel, run draw_fn(), and always put it back to sleep.
+
+        Waveshare warns against leaving the panel powered between refreshes.
+        sleep() also closes SPI and cuts power, so init() is needed every time."""
+        self.epd.init()
+        try:
+            draw_fn()
+        finally:
+            self.epd.sleep()
+
+    def _show(self, image):
+        buf = self.epd.getbuffer(image)  # convert first, so the panel is awake only briefly
+        self._refresh_panel(lambda: self.epd.display(buf))
 
     def load_data(self):
         """Pull the latest bus/garbage data via the shared, lock-protected data store."""
@@ -289,14 +302,14 @@ class edisplay:
             f"display_show: combined_disp redrawing - photo={os.path.basename(image_path) if image_path else 'none'}, "
             f"collection={collection_date}, active_bins={[label for _, label in active]}, bus_lines_shown={shown}"
         )
-        self.epd.display(self.epd.getbuffer(self.Himage))
+        self._show(self.Himage)
 
     # --- Kept for standalone/manual use; not used by the combined loop in main.py ---
 
     def gallery_disp_img(self, image_path):
         """Show a single image with no overlay. Non-blocking - caller controls timing."""
         Himage = Image.open(image_path)
-        self.epd.display(self.epd.getbuffer(Himage))
+        self._show(Himage)
 
     def get_bus_icon(self, route: str):
         if route in self.bus_icons:
@@ -316,6 +329,7 @@ class edisplay:
 
 
 if __name__ == '__main__':
+    update_json()  # bus times live in memory, so fetch them for this process
     newdisplay = edisplay()
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gallery")
     files = [
@@ -324,4 +338,3 @@ if __name__ == '__main__':
         if os.path.isfile(os.path.join(folder, f))
     ]
     newdisplay.combined_disp(files[0] if files else None)
-    time.sleep(3)

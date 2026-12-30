@@ -1,19 +1,24 @@
-import urllib.request
-import os
 import csv
+import io
+import os
+import shutil
+import tempfile
+import urllib.request
+import zipfile
 
 from dotenv import load_dotenv
 from google.transit import gtfs_realtime_pb2
 
-from data_store import update_data
+from data_store import read_data, set_live_data
 
 load_dotenv()
 
 API_KEY = os.getenv('API_KEY')
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-_trips_dict = {}
-_stops_dict = {}
+STOPS_PATH = os.path.join(_BASE_DIR, "GTFSExport", "stops.txt")
+STATIC_GTFS_URL = "https://oct-gtfs-emasagcnfmcgeham.z01.azurefd.net/public-access/GTFSExport.zip"
+_stop_codes = {}  # stop_id -> stop_code
 
 # route -> stop_code, kept in one place so it's easy to add/remove routes
 ROUTE_STOPS = {
@@ -28,25 +33,58 @@ ROUTE_STOPS = {
 }
 
 
+def _parse_stops(text):
+    """stops.txt contents -> {stop_id: stop_code}."""
+    return {row['stop_id']: row.get('stop_code') for row in csv.DictReader(io.StringIO(text))}
+
+
 def _load_static_gtfs():
-    global _trips_dict, _stops_dict
-    trips_path = os.path.join(_BASE_DIR, "GTFSExport", "trips.txt")
-    stops_path = os.path.join(_BASE_DIR, "GTFSExport", "stops.txt")
+    global _stop_codes
+    try:
+        with open(STOPS_PATH, newline='', encoding='utf-8-sig') as file:
+            _stop_codes = _parse_stops(file.read())
+    except FileNotFoundError:
+        print("octranspo_gtfs: no stops.txt yet, it will be downloaded")
 
-    with open(trips_path, mode='r', newline='', encoding='utf-8') as file:
-        for row in csv.DictReader(file):
-            _trips_dict[row['trip_id']] = {
-                'route_id': row.get('route_id'),
-                'trip_headsign': row.get('trip_headsign'),
-                'direction_id': row.get('direction_id'),
-            }
 
-    with open(stops_path, mode='r', newline='', encoding='utf-8') as file:
-        for row in csv.DictReader(file):
-            _stops_dict[row['stop_id']] = {
-                'stop_name': row.get('stop_name'),
-                'stop_code': row.get('stop_code'),
-            }
+def refresh_static_gtfs():
+    """Download OC Transpo's current schedule export and switch to its stops.txt.
+
+    Takes effect immediately, no restart needed. The existing file is kept if
+    the download fails or the new one contains none of our stops.
+    """
+    global _stop_codes
+    with tempfile.TemporaryFile() as archive:
+        with urllib.request.urlopen(STATIC_GTFS_URL, timeout=60) as response:
+            shutil.copyfileobj(response, archive)
+        with zipfile.ZipFile(archive) as z:
+            raw = z.read("stops.txt")
+
+    try:
+        with open(STOPS_PATH, "rb") as file:
+            if file.read() == raw:
+                print("octranspo_gtfs: static GTFS already up to date")
+                return
+    except FileNotFoundError:
+        pass
+
+    stop_codes = _parse_stops(raw.decode('utf-8-sig'))
+    wanted = set(ROUTE_STOPS.values())
+    missing = wanted - set(stop_codes.values())
+    if missing == wanted:
+        raise ValueError("new stops.txt has none of our stops, keeping the old one")
+    if missing:
+        print(f"octranspo_gtfs: warning, stops {sorted(missing)} are no longer in the GTFS data")
+
+    os.makedirs(os.path.dirname(STOPS_PATH), exist_ok=True)
+    tmp_path = STOPS_PATH + ".tmp"
+    with open(tmp_path, "wb") as file:
+        file.write(raw)
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(tmp_path, STOPS_PATH)
+    _stop_codes = stop_codes
+    print("octranspo_gtfs: static GTFS updated")
 
 
 _load_static_gtfs()
@@ -67,51 +105,53 @@ def get_trips():
         return None
 
 
-def get_bus_atStop(bus_id, stop_code):
-    data = get_trips()
-    if data is None:
-        return []
-
+def get_bus_times(data):
+    """Parse one TripUpdates feed into {route: sorted arrival timestamps} for ROUTE_STOPS."""
     feed = gtfs_realtime_pb2.FeedMessage()
     feed.ParseFromString(data)
 
-    all_times = []
+    times = {route: [] for route in ROUTE_STOPS}
     for entity in feed.entity:
         if not entity.HasField("trip_update"):
             continue
 
         trip_update = entity.trip_update
-        if trip_update.trip.route_id != bus_id:
+        route = trip_update.trip.route_id
+        if route not in ROUTE_STOPS:
             continue
 
         for stu in trip_update.stop_time_update:
-            stop_info = _stops_dict.get(stu.stop_id)
-            if not stop_info or stop_info['stop_code'] != stop_code:
+            if _stop_codes.get(stu.stop_id) != ROUTE_STOPS[route]:
                 continue
 
             if stu.HasField("arrival"):
-                timestamp = stu.arrival.time
+                times[route].append(stu.arrival.time)
             elif stu.HasField("departure"):
-                timestamp = stu.departure.time
-            else:
-                continue
+                times[route].append(stu.departure.time)
 
-            all_times.append(timestamp)
-
-    all_times.sort()
-    return all_times
+    for route_times in times.values():
+        route_times.sort()
+    return times
 
 
 def update_json():
-    """Fetch live times for every configured route/stop and merge into display-data.json."""
-    results = {route: get_bus_atStop(route, stop_code) for route, stop_code in ROUTE_STOPS.items()}
+    """Fetch the live feed once and publish times for every configured route.
 
-    def mutate(data):
-        data.update(results)
+    If the download or parse fails, the last good times are left alone (ones
+    that have already passed are filtered out when they are displayed).
+    """
+    data = get_trips()
+    if data is None:
+        return
 
-    update_data(mutate)
-    print("octranspo_gtfs: display-data.json updated")
+    set_live_data(get_bus_times(data))
+    print("octranspo_gtfs: bus times updated")
 
 
 if __name__ == "__main__":
+    if not _stop_codes:
+        refresh_static_gtfs()
     update_json()
+    data = read_data()
+    for route in ROUTE_STOPS:
+        print(route, data.get(route, []))
