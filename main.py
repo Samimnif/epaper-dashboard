@@ -57,6 +57,7 @@ ALLOWED_EXT = {"png", "jpg", "jpeg", "webp", "bmp", "gif", "tiff"}
 BUS_UPDATE_INTERVAL = 30          # seconds
 GARBAGE_UPDATE_INTERVAL = 86400   # seconds (once a day)
 GTFS_UPDATE_INTERVAL = 86400      # seconds (once a day)
+DAILY_RETRY_INTERVAL = 300        # seconds until a failed daily update is tried again
 
 # Physical e-paper redraw cadence (expensive: a real panel refresh).
 # Decoupled from the data fetch above on purpose - see module docstring.
@@ -80,15 +81,21 @@ _first_bus_fetch_done = threading.Event()
 # Background workers
 # ---------------------------------------------------------------------------
 
-def _repeat(interval, func, name):
-    """Run func() once immediately, then every `interval` seconds, until stop_event fires."""
+def _repeat(interval, func, name, retry_interval=None):
+    """Run func() once immediately, then every `interval` seconds, until stop_event fires.
+
+    If func() raises, the next try comes after `retry_interval` seconds instead (when given).
+    """
     def worker():
         while not stop_event.is_set():
+            delay = interval
             try:
                 func()
             except Exception as e:
                 print(f"[{name}] error: {e}")
-            stop_event.wait(interval)
+                if retry_interval is not None:
+                    delay = retry_interval
+            stop_event.wait(delay)
 
     t = threading.Thread(target=worker, name=name, daemon=True)
     t.start()
@@ -148,8 +155,8 @@ def _display_loop():
 
 def start_background_workers():
     _repeat(BUS_UPDATE_INTERVAL, _update_buses, "bus-updater")
-    _repeat(GARBAGE_UPDATE_INTERVAL, get_garbage, "garbage-updater")
-    _repeat(GTFS_UPDATE_INTERVAL, refresh_static_gtfs, "gtfs-updater")
+    _repeat(GARBAGE_UPDATE_INTERVAL, get_garbage, "garbage-updater", DAILY_RETRY_INTERVAL)
+    _repeat(GTFS_UPDATE_INTERVAL, refresh_static_gtfs, "gtfs-updater", DAILY_RETRY_INTERVAL)
     threading.Thread(target=_display_loop, name="display-loop", daemon=True).start()
 
 
